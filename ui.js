@@ -461,7 +461,23 @@ async function init(liffId) {
     await withTimeout(liff.init({ liffId: liffId }), INIT_TIMEOUT, 'LIFF_TIMEOUT');
   }
   stripAuthParams();
-  return liff.isLoggedIn();
+  var ok = liff.isLoggedIn();
+  if (ok) collectDiag();
+  return ok;
+}
+
+// วินิจฉัยกรณีไม่มี ID token: ถาม LINE ว่า access token นี้ได้ scope อะไรบ้าง (ไม่ส่งข้อมูลส่วนตัว/ไม่ส่ง token ไป server เรา)
+var DIAG = '';
+function collectDiag() {
+  try {
+    var at = liff.getAccessToken && liff.getAccessToken();
+    DIAG = 'inClient=' + liff.isInClient() + ', accessToken=' + (at ? 'yes' : 'no') + ', idToken=' + (idToken() ? 'yes' : 'no');
+    if (!at) return;
+    fetch('https://api.line.me/oauth2/v2.1/verify?access_token=' + encodeURIComponent(at))
+      .then(function (r) { return r.json(); })
+      .then(function (j) { DIAG += ', scope=' + (j.scope || j.error_description || '?') + ', client_id=' + (j.client_id || '?'); })
+      .catch(function () { DIAG += ', scope=?'; });
+  } catch (e) {}
 }
 
 function login() { liff.login({ redirectUri: cleanUrl() }); }
@@ -490,7 +506,7 @@ function checkTokenError(r) {
     throw new Error('เซสชันหมดอายุ กรุณาปิดหน้านี้แล้วเปิดใหม่อีกครั้ง');
   }
   if (e === 'TOKEN_MISSING')
-    throw new Error('ไม่พบ ID token จาก LINE — ปิดหน้านี้แล้วเปิดใหม่จากแอป LINE (หากยังเป็นอยู่ ให้ผู้ดูแลระบบเปิด scope "openid" ของ LIFF ใน LINE Developers Console)');
+    throw new Error('ไม่พบ ID token จาก LINE — ปิดหน้านี้แล้วเปิดใหม่จากแอป LINE (หากยังเป็นอยู่ ให้ผู้ดูแลระบบเปิด scope "openid" ของ LIFF ใน LINE Developers Console) [' + DIAG + ']');
   if (e === 'VERIFY_UNAVAILABLE') throw new Error('ตรวจสอบตัวตนไม่สำเร็จชั่วคราว กรุณาลองใหม่');
   return r;
 }
