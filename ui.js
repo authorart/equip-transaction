@@ -475,6 +475,24 @@ async function userId() {
   return p.userId;
 }
 
+// ID token ที่ LINE ลงนาม — server ใช้ยืนยันตัวตน (ไม่เชื่อ userId ที่ client ส่ง)
+function idToken() {
+  try { return (window.liff && liff.getIDToken && liff.getIDToken()) || ''; } catch (e) { return ''; }
+}
+// ใส่ idToken ลงใน payload ทุกคำขอที่ต้องยืนยันตัวตน
+function sign(payload) { payload = payload || {}; var t = idToken(); if (t) payload.idToken = t; return payload; }
+
+// server ตอบว่า token หมดอายุ/ใช้ไม่ได้ → นอก LINE login ใหม่เอง, ใน LINE ให้เปิดหน้าใหม่ (LINE ออก token ใหม่ให้ตอนเปิด)
+function checkTokenError(r) {
+  var e = r && r.error;
+  if (e === 'TOKEN_EXPIRED' || e === 'TOKEN_INVALID') {
+    try { if (!liff.isInClient()) { liff.logout(); LineAuth.login(); } } catch (x) {}
+    throw new Error('เซสชันหมดอายุ กรุณาปิดหน้านี้แล้วเปิดใหม่อีกครั้ง');
+  }
+  if (e === 'VERIFY_UNAVAILABLE') throw new Error('ตรวจสอบตัวตนไม่สำเร็จชั่วคราว กรุณาลองใหม่');
+  return r;
+}
+
 // POST JSON ไป Apps Script; retry เฉพาะ read (retries>0)
 async function fetchJson(url, body, o) {
   o = o || {};
@@ -519,6 +537,6 @@ function saveAuth(uid, a) {
   try { if (a) localStorage.setItem(AKEY + uid, JSON.stringify({ t: Date.now(), a: a })); else localStorage.removeItem(AKEY + uid); } catch (e) {}
 }
 
-window.LineAuth = { init: init, login: login, userId: userId, param: param, cleanUrl: cleanUrl,
+window.LineAuth = { idToken: idToken, sign: sign, checkTokenError: checkTokenError, init: init, login: login, userId: userId, param: param, cleanUrl: cleanUrl,
   fetchJson: fetchJson, warmUp: warmUp, friendly: friendly, cachedAuth: cachedAuth, saveAuth: saveAuth };
 })();

@@ -27,3 +27,26 @@
 
 ## ยังไม่ได้ทดสอบ
 ทดสอบในเบราว์เซอร์/ใน LINE จริงไม่ได้ในรอบนี้ — ตรวจแล้วเฉพาะ syntax (`node --check`)
+
+---
+# Round 2 — userId spoofing + stuck "กำลังบันทึก..." button
+
+## ปุ่ม "กำลังบันทึก..." ค้างหลังเปลี่ยนสถานะรายการแรก
+สาเหตุ: เมื่อบันทึกสำเร็จ โค้ดซ่อนฟอร์มแต่ไม่เปิดปุ่ม (ยัง disabled + ข้อความค้าง) และฟอร์มรายการถัดไปใช้ปุ่มเดิม → กดไม่ได้ จึงต้องปิดหน้าต่าง
+แก้: `openReturnForm / openCentralForm / openRCForm / openStatusForm` รีเซ็ตปุ่มทุกครั้งที่เปิดฟอร์ม (ผลเดียวกันกับแท็บรับคืน/ส่งจ่ายกลาง/รับจากจ่ายกลางที่เคยมีบั๊กเดียวกัน)
+
+## ปิดช่องปลอม userId (Apps Script)
+- `Code.js`: `verifyLineIdToken_()` ตรวจ ID token กับ LINE (`/oauth2/v2.1/verify`, client_id = `LINE_LOGIN_CHANNEL_ID` = `2009365358`) แคชผลตามอายุ token
+- `doPost` (source admin/central/dashboard): ทับ `data.userId` ด้วย `sub` ที่ LINE ยืนยันแล้วเสมอ — ไม่มี/ปลอม token = ไม่มีสิทธิ์; token หมดอายุคืน `TOKEN_EXPIRED`
+- `doGet`: เลิกรับ `userId` จาก client (client ใช้ GET แค่ `getSubIds`, `getBorrowerInfo`)
+- front-end (`ui.js`, `admin.html`, `dashboard.html`): ส่ง `idToken` ทุกคำขอ; token หมดอายุ → นอก LINE login ใหม่, ใน LINE ให้เปิดหน้าใหม่
+
+## ลำดับ deploy (สำคัญ)
+1. `git push` (front-end ส่งทั้ง idToken และ userId จึงใช้กับ server เดิมได้)
+2. `cd apps-script && clasp push` แล้ว Deploy → Manage deployments → New version (URL เดิม) — ครั้งแรกอาจต้องกดอนุญาตสิทธิ์ `UrlFetchApp`
+3. ทดสอบ: เปิดหน้า admin ใน LINE ต้องเข้าได้; ลอง POST `checkAuth` ด้วย userId ของ admin โดยไม่มี token ต้องได้ "ไม่มีสิทธิ์"
+
+## ยังไม่ได้แก้
+- `central.html` (`getCentralPipeline`, `receive`, `return`) ยังเปิดให้ทุกคนโดยไม่ตรวจตัวตน (โค้ดเดิมระบุว่าตั้งใจ) — ต้องตัดสินใจเรื่องสิทธิ์ก่อน
+- ฟอร์มผู้ยืม (`source: webform`) ยังรับ userId จาก URL/ฟอร์ม
+- ยังไม่ได้ทดสอบกับ LINE จริง (ตรวจเฉพาะ syntax)

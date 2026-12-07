@@ -7,7 +7,7 @@
 <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="brand.css?v=20261021">
-<script src="ui.js?v=20261207"></script>
+<script src="ui.js?v=20261208"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{font-size:15px;-webkit-text-size-adjust:100%}
@@ -365,8 +365,8 @@ document.addEventListener('DOMContentLoaded', async function() {
 
     let auth;
     try {
-      auth = await LineAuth.fetchJson(SCRIPT_URL,
-        { source: 'admin', action: 'checkAuth', userId: currentUserId }, { retries: 2, timeout: 30000 });
+      auth = LineAuth.checkTokenError(await LineAuth.fetchJson(SCRIPT_URL,
+        LineAuth.sign({ source: 'admin', action: 'checkAuth', userId: currentUserId }), { retries: 2, timeout: 30000 }));
     } catch (err) {
       if (shown) return;                      // มีสิทธิ์เดิมใช้งานต่อได้ — คำสั่งถัดไปจะแจ้งเองถ้าเซิร์ฟเวอร์ไม่ตอบ
       throw err;
@@ -411,22 +411,22 @@ function loadTabData(tab) {
 // ═══════════════════════════════════════════════════════════════
 async function apiFetch(action, params) {
   // POST แทน GET เพื่อหลีกเลี่ยง CORS redirect ของ Apps Script
-  const payload = Object.assign({ source: 'admin', action, userId: currentUserId }, params || {});
+  const payload = LineAuth.sign(Object.assign({ source: 'admin', action, userId: currentUserId }, params || {}));
   const r = await fetch(SCRIPT_URL, {
     method  : 'POST',
     headers : { 'Content-Type': 'text/plain' },
     redirect: 'follow',
     body    : JSON.stringify(payload),
   });
-  return r.json();
+  return LineAuth.checkTokenError(await r.json());
 }
 
 async function apiPost(payload) {
   const r = await fetch(SCRIPT_URL, {
     method:'POST', headers:{'Content-Type':'text/plain'},
-    redirect:'follow', body: JSON.stringify(payload),
+    redirect:'follow', body: JSON.stringify(LineAuth.sign(payload)),
   });
-  return r.json();
+  return LineAuth.checkTokenError(await r.json());
 }
 
 function statusBadge(s) {
@@ -585,6 +585,7 @@ async function loadReturn() {
 }
 
 function openReturnForm(eq) {
+  setBtn('return-submit-btn', false, 'ยืนยันรับคืน'); // เปิดปุ่มใหม่ทุกครั้งที่เปิดฟอร์ม (หลังบันทึกสำเร็จปุ่มยังค้าง disabled)
   selectedItem = eq;
   document.getElementById('return-list').innerHTML  = '';
   document.getElementById('return-form').style.display = 'block';
@@ -666,6 +667,7 @@ async function loadCentral() {
 }
 
 function openCentralForm(eq) {
+  setBtn('central-submit-btn', false, 'ยืนยันส่งจ่ายกลาง'); // เปิดปุ่มใหม่ทุกครั้งที่เปิดฟอร์ม (หลังบันทึกสำเร็จปุ่มยังค้าง disabled)
   selectedItem=eq;
   document.getElementById('central-list').innerHTML='';
   document.getElementById('central-form').style.display='block';
@@ -732,6 +734,7 @@ async function loadRC() {
 }
 
 function openRCForm(eq){
+  setBtn('rc-submit-btn', false, 'ยืนยันรับจากจ่ายกลาง'); // เปิดปุ่มใหม่ทุกครั้งที่เปิดฟอร์ม (หลังบันทึกสำเร็จปุ่มยังค้าง disabled)
   selectedItem=eq;
   document.getElementById('receive_central-list').innerHTML='';
   document.getElementById('receive_central-form').style.display='block';
@@ -800,6 +803,7 @@ async function loadStatus(){
 }
 
 function openStatusForm(eq){
+  setBtn('status-submit-btn', false, 'ยืนยันอัปเดตสถานะ'); // เปิดปุ่มใหม่ทุกครั้งที่เปิดฟอร์ม (หลังบันทึกสำเร็จปุ่มยังค้าง disabled)
   selectedItem=eq;
   document.getElementById('status-list').innerHTML='';
   document.getElementById('status-form').style.display='block';

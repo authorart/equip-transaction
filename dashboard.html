@@ -8,7 +8,7 @@
 <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="brand.css?v=20261021">
-<script src="ui.js?v=20261207"></script>
+<script src="ui.js?v=20261208"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{font-size:15px;-webkit-text-size-adjust:100%}
@@ -488,6 +488,7 @@ async function startAuth(want) {
     const cached = LineAuth.cachedAuth(userId);
     if (cached) { userAuth = cached; applyAuth(want); }          // วาดแท็บสิทธิ์ทันที แล้วยืนยันกับเซิร์ฟเวอร์
     const r = await post({ source:'dashboard', action:'checkAuth', userId });
+    try { LineAuth.checkTokenError(r); } catch(te) { LineAuth.saveAuth(userId, null); userAuth = null; applyAuth(want); return; }
     userAuth = r.success ? r : null;
     LineAuth.saveAuth(userId, userAuth && { role:userAuth.role, ward:userAuth.ward, name:userAuth.name });
     applyAuth(want);
@@ -605,7 +606,7 @@ async function post(payload) {
       try {
         r = await fetch(SCRIPT_URL, {
           method:'POST', headers:{'Content-Type':'text/plain'},
-          redirect:'follow', body: JSON.stringify(payload), signal: ctl.signal,
+          redirect:'follow', body: JSON.stringify(LineAuth.sign(payload)), signal: ctl.signal,
         });
         return JSON.parse(await r.text());
       } finally { clearTimeout(to); }
