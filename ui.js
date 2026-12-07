@@ -405,3 +405,120 @@ window.hydrateIcons = hydrateIcons;
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { hydrateIcons(); });
 else hydrateIcons();
 })();
+
+// ============================================================
+//  LineAuth — เข้าสู่ระบบ LINE (LIFF) ที่ทนต่อ code ค้าง/เน็ตช้า ใช้ร่วม admin + dashboard
+//  · init(): timeout + ล้าง code/state ที่ค้างใน URL แล้วลองใหม่ 1 ครั้ง (ไม่ต้องปิดหน้าต่างเปิดใหม่)
+//  · login(): redirectUri = หน้าปัจจุบัน (กลับมาหน้าเดิมหลัง login)
+//  · param(): อ่าน ?view= ได้ทั้งจาก URL ปกติและจาก liff.state (เปิดผ่าน liff.line.me/…)
+//  · userId(): อ่านจาก ID token ก่อน (ไม่เสียเวลาเรียกเครือข่าย) แล้วค่อย getProfile
+//  · fetchJson(): timeout + retry (เฉพาะคำสั่งอ่าน) + รับมือ Apps Script ตอบ HTML
+//  · cachedAuth/saveAuth: จำสิทธิ์ล่าสุดไว้วาดหน้าเร็ว (server ตรวจสิทธิ์ซ้ำทุกคำสั่งอยู่แล้ว)
+// ============================================================
+(function () {
+'use strict';
+var AUTH_PARAMS = ['code', 'state', 'liffClientId', 'liffRedirectUri', 'error', 'error_description'];
+var INIT_TIMEOUT = 15000;
+
+function withTimeout(promise, ms, tag) {
+  return new Promise(function (resolve, reject) {
+    var t = setTimeout(function () { reject(new Error(tag || 'TIMEOUT')); }, ms);
+    Promise.resolve(promise).then(function (v) { clearTimeout(t); resolve(v); },
+                                  function (e) { clearTimeout(t); reject(e); });
+  });
+}
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+function cleanUrl() {
+  try {
+    var u = new URL(location.href);
+    AUTH_PARAMS.forEach(function (k) { u.searchParams.delete(k); });
+    return u.toString();
+  } catch (e) { return location.href.split('?')[0]; }
+}
+function stripAuthParams() {
+  try { history.replaceState(null, '', cleanUrl()); } catch (e) {}
+}
+
+// พารามิเตอร์ของหน้า: URL ปกติก่อน แล้วค่อยดูใน liff.state
+function param(name) {
+  try {
+    var q = new URLSearchParams(location.search), v = q.get(name);
+    if (v) return v;
+    var st = q.get('liff.state');
+    if (st) return new URLSearchParams(st.replace(/^[^?]*\?/, '').replace(/^\?/, '')).get(name) || '';
+  } catch (e) {}
+  return '';
+}
+
+async function init(liffId) {
+  if (!window.liff) throw new Error('LIFF_SDK_MISSING');
+  try {
+    await withTimeout(liff.init({ liffId: liffId }), INIT_TIMEOUT, 'LIFF_TIMEOUT');
+  } catch (e) {
+    // code/state เก่าค้างใน URL หลัง login (หรือกดย้อนกลับ) → ล้างแล้วลองใหม่ 1 ครั้ง
+    stripAuthParams();
+    await withTimeout(liff.init({ liffId: liffId }), INIT_TIMEOUT, 'LIFF_TIMEOUT');
+  }
+  stripAuthParams();
+  return liff.isLoggedIn();
+}
+
+function login() { liff.login({ redirectUri: cleanUrl() }); }
+
+async function userId() {
+  try {
+    var t = liff.getDecodedIDToken && liff.getDecodedIDToken();
+    if (t && t.sub) return t.sub;
+  } catch (e) {}
+  var p = await withTimeout(liff.getProfile(), 12000, 'LIFF_TIMEOUT');
+  return p.userId;
+}
+
+// POST JSON ไป Apps Script; retry เฉพาะ read (retries>0)
+async function fetchJson(url, body, o) {
+  o = o || {};
+  var tries = 1 + (o.retries || 0), timeout = o.timeout || 30000, last;
+  for (var i = 0; i < tries; i++) {
+    var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, timeout);
+    try {
+      var res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+                                   redirect: 'follow', body: JSON.stringify(body), signal: ctl.signal });
+      var txt = await res.text();
+      try { return JSON.parse(txt); } catch (e) { throw new Error('BAD_RESPONSE'); }
+    } catch (e) {
+      last = (e && e.name === 'AbortError') ? new Error('TIMEOUT') : e;
+      if (i < tries - 1) await sleep(700 * (i + 1));
+    } finally { clearTimeout(t); }
+  }
+  throw last;
+}
+
+// ปลุก Apps Script (cold start) ขนานไปกับ liff.init — ไม่สนผลลัพธ์
+function warmUp(url) {
+  try { fetch(url + '?action=checkAuth', { redirect: 'follow', mode: 'no-cors' }).catch(function () {}); } catch (e) {}
+}
+
+function friendly(e) {
+  var m = (e && e.message) || '';
+  if (m === 'LIFF_SDK_MISSING') return 'โหลด LINE SDK ไม่สำเร็จ ตรวจสอบอินเทอร์เน็ตแล้วกด "ลองใหม่"';
+  if (m === 'LIFF_TIMEOUT')     return 'เชื่อมต่อ LINE ช้าเกินไป กรุณากด "ลองใหม่"';
+  if (m === 'TIMEOUT')          return 'เซิร์ฟเวอร์ตอบช้า (ครั้งแรกหลังไม่ได้ใช้งานอาจใช้เวลานาน) กรุณากด "ลองใหม่"';
+  if (m === 'BAD_RESPONSE')     return 'เซิร์ฟเวอร์ตอบกลับไม่ถูกต้องชั่วคราว กรุณากด "ลองใหม่"';
+  return 'เชื่อมต่อไม่สำเร็จ (' + (m || 'ไม่ทราบสาเหตุ') + ') กรุณากด "ลองใหม่"';
+}
+
+var AKEY = 'ce_auth_v1_', AMAX = 12 * 3600 * 1000;
+function cachedAuth(uid) {
+  try {
+    var c = JSON.parse(localStorage.getItem(AKEY + uid));
+    return (c && c.t && Date.now() - c.t < AMAX) ? c.a : null;
+  } catch (e) { return null; }
+}
+function saveAuth(uid, a) {
+  try { if (a) localStorage.setItem(AKEY + uid, JSON.stringify({ t: Date.now(), a: a })); else localStorage.removeItem(AKEY + uid); } catch (e) {}
+}
+
+window.LineAuth = { init: init, login: login, userId: userId, param: param, cleanUrl: cleanUrl,
+  fetchJson: fetchJson, warmUp: warmUp, friendly: friendly, cachedAuth: cachedAuth, saveAuth: saveAuth };
+})();

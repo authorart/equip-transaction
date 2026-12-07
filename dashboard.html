@@ -8,7 +8,7 @@
 <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="brand.css?v=20261021">
-<script src="ui.js?v=20261021"></script>
+<script src="ui.js?v=20261207"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{font-size:15px;-webkit-text-size-adjust:100%}
@@ -451,31 +451,58 @@ document.addEventListener('DOMContentLoaded', async function() {
     Chart.defaults.borderColor = C.line;
   }
 
-  try {
-    await liff.init({ liffId: LIFF_ID });
-    if (liff.isLoggedIn()) {
-      const profile = await liff.getProfile();
-      userId        = profile.userId;
-      const r  = await post({ source:'dashboard', action:'checkAuth', userId });
-      userAuth = r.success ? r : null;
-    }
-  } catch(e) { /* visitor mode — ดูข้อมูลสาธารณะได้ตามปกติ */ }
-
+  // แสดงข้อมูลสาธารณะทันที — ไม่รอ LINE login (เดิมต้องรอ init → โปรไฟล์ → checkAuth ครบก่อนจึงเห็นหน้า)
   document.getElementById('authBox').style.display    = 'none';
   document.getElementById('mainHeader').style.display = 'flex';
   // ปุ่มย้อนกลับ: แสดงเมื่อมีหน้าก่อนหน้า หรือเปิดอยู่ใน LINE (กดแล้วปิดหน้าต่าง)
   document.getElementById('btnBack').hidden = !uiCanGoBack();
-  document.getElementById('btnLogin').style.display   = (!userAuth && window.liff && !liff.isLoggedIn()) ? '' : 'none';
-  if (userAuth) document.getElementById('headerSub').textContent =
-    userAuth.name + ' · ' + (userAuth.role==='superadmin'?'Superadmin':userAuth.role==='admin'?'Admin '+userAuth.ward:'จ่ายกลาง');
   buildMainTabs();
-  // deep link: dashboard.html#problem เปิดแท็บนั้นเลย (ถ้ามีสิทธิ์เห็นแท็บ)
+  // deep link: dashboard.html#problem เปิดแท็บนั้นเลย (แท็บสิทธิ์พิเศษจะเปิดต่อเมื่อยืนยันสิทธิ์เสร็จ)
   const want = location.hash.slice(1);
   goSection(mainTabs().some(t => t[0] === want) ? want : 'status');
   ensurePub().then(updateProblemBadge).catch(function(){});
+
+  LineAuth.warmUp(SCRIPT_URL);
+  startAuth(want);
 });
 
-function doLogin() { try { liff.login({ redirectUri: location.href }); } catch(e) {} }
+// ยืนยันตัวตนเบื้องหลัง: พลาดแล้วหน้าสาธารณะยังใช้ได้ปกติ + มีปุ่มลองใหม่
+let authReady = false;
+function applyAuth(want) {
+  let signedIn = false; try { signedIn = authReady && liff.isLoggedIn(); } catch(e) {}
+  document.getElementById('btnLogin').style.display = (userAuth || signedIn) ? 'none' : '';
+  if (userAuth) document.getElementById('headerSub').textContent =
+    userAuth.name + ' · ' + (userAuth.role==='superadmin'?'Superadmin':userAuth.role==='admin'?'Admin '+userAuth.ward:'จ่ายกลาง');
+  const keep = curSection;
+  buildMainTabs();
+  const tabs = mainTabs();
+  goSection(tabs.some(t => t[0] === want) ? want : (tabs.some(t => t[0] === keep) ? keep : 'status'));
+  updateProblemBadge();
+}
+async function startAuth(want) {
+  try {
+    const loggedIn = await LineAuth.init(LIFF_ID);
+    authReady = true;
+    if (!loggedIn) { document.getElementById('btnLogin').style.display = ''; return; }
+    userId = await LineAuth.userId();
+    const cached = LineAuth.cachedAuth(userId);
+    if (cached) { userAuth = cached; applyAuth(want); }          // วาดแท็บสิทธิ์ทันที แล้วยืนยันกับเซิร์ฟเวอร์
+    const r = await post({ source:'dashboard', action:'checkAuth', userId });
+    userAuth = r.success ? r : null;
+    LineAuth.saveAuth(userId, userAuth && { role:userAuth.role, ward:userAuth.ward, name:userAuth.name });
+    applyAuth(want);
+  } catch(e) {
+    // โหมดผู้เยี่ยมชม: ดูข้อมูลสาธารณะได้ตามปกติ; ปุ่ม "เจ้าหน้าที่" ใช้ลองเชื่อมต่อใหม่
+    document.getElementById('btnLogin').style.display = userAuth ? 'none' : '';
+  }
+}
+
+function doLogin() {
+  try {
+    if (authReady && window.liff && liff.isLoggedIn && !liff.isLoggedIn()) { LineAuth.login(); return; }
+  } catch(e) {}
+  location.replace(LineAuth.cleanUrl());   // เชื่อมต่อ LINE ยังไม่สำเร็จ → โหลดใหม่ด้วย URL ที่สะอาด (ไม่มี code เก่า)
+}
 
 // ═══════════════════════════════════════════════════
 //  NAVIGATION
@@ -573,11 +600,15 @@ async function post(payload) {
   const tries = READ_ACTION.test(payload.action || '') ? 4 : 1;
   for (let i = 0; i < tries; i++) {
     try {
-      const r = await fetch(SCRIPT_URL, {
-        method:'POST', headers:{'Content-Type':'text/plain'},
-        redirect:'follow', body: JSON.stringify(payload),
-      });
-      return JSON.parse(await r.text());
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 30000);
+      let r;
+      try {
+        r = await fetch(SCRIPT_URL, {
+          method:'POST', headers:{'Content-Type':'text/plain'},
+          redirect:'follow', body: JSON.stringify(payload), signal: ctl.signal,
+        });
+        return JSON.parse(await r.text());
+      } finally { clearTimeout(to); }
     } catch(e) {
       if (i < tries - 1) { await sleep(800 * (i + 1) + Math.random() * 400); continue; }
       throw new Error('เซิร์ฟเวอร์ (Google Apps Script) ไม่ตอบสนองชั่วคราว กรุณากดปุ่มรีเฟรชอีกครั้ง');

@@ -7,7 +7,7 @@
 <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="brand.css?v=20261021">
-<script src="ui.js?v=20261021"></script>
+<script src="ui.js?v=20261207"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{font-size:15px;-webkit-text-size-adjust:100%}
@@ -150,8 +150,10 @@ textarea.field-control{resize:vertical;min-height:80px}
 </div>
 <div id="authError" class="auth-error" style="display:none">
   <div style="line-height:0"><i data-icon="lock" data-size="48"></i></div>
-  <div style="font-size:18px;font-weight:800;margin-bottom:4px">ไม่มีสิทธิ์เข้าถึง</div>
+  <div style="font-size:18px;font-weight:800;margin-bottom:4px" id="authErrorTitle">ไม่มีสิทธิ์เข้าถึง</div>
   <div style="font-size:14px" id="authErrorMsg">กรุณาติดต่อผู้ดูแลระบบ</div>
+  <button type="button" id="btnAuthRetry" class="btn-hdr" style="display:none;margin-top:16px;min-height:44px;padding:0 24px"
+          onclick="location.replace(LineAuth.cleanUrl())">ลองใหม่</button>
 </div>
 
 <!-- ═══ PAGE 1: APPROVE ═══════════════════════════════════════ -->
@@ -329,42 +331,56 @@ let selectedItem   = null; // รายการที่เลือกใน l
 // ═══════════════════════════════════════════════════════════════
 //  INIT — LIFF + AUTH
 // ═══════════════════════════════════════════════════════════════
+function showAuthError(title, msg, canRetry) {
+  document.getElementById('authLoading').style.display = 'none';
+  document.getElementById('authError').style.display   = 'flex';
+  document.getElementById('authErrorTitle').textContent = title;
+  document.getElementById('authErrorMsg').textContent   = msg;
+  document.getElementById('btnAuthRetry').style.display = canRetry ? '' : 'none';
+}
+
+function enterAdmin(auth) {
+  currentAuth = auth;
+  document.getElementById('authLoading').style.display = 'none';
+  document.getElementById('authError').style.display   = 'none';
+  document.getElementById('adminName').textContent = auth.name + ' · ' + auth.ward;
+  // โหลด tab ตาม URL param (หรือ liff.state ถ้าเปิดผ่าน liff.line.me) หรือ default
+  const urlTab = LineAuth.param('view') || 'approve';
+  setTimeout(function(){ switchTab(document.getElementById('tab-' + urlTab) ? urlTab : 'approve'); }, 0);
+}
+
+function isAdminRole(a) { return a && (a.role === 'admin' || a.role === 'superadmin'); }
+
 document.addEventListener('DOMContentLoaded', async function() {
+  LineAuth.warmUp(SCRIPT_URL);               // ปลุก Apps Script ขนานไปกับการเชื่อมต่อ LINE
   try {
-    await liff.init({ liffId: LIFF_ID });
-    if (!liff.isLoggedIn()) { liff.login(); return; }
-    const profile    = await liff.getProfile();
-    currentUserId    = profile.userId;
-    // ตรวจสิทธิ์
-    const resp = await fetch(SCRIPT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      redirect: 'follow',
-      body: JSON.stringify({ source: 'admin', action: 'checkAuth', userId: currentUserId }),
-    });
-    const auth = await resp.json();
-    if (!auth.success) {
-      document.getElementById('authLoading').style.display = 'none';
-      document.getElementById('authError').style.display   = 'flex';
-      document.getElementById('authErrorMsg').textContent  = auth.error || 'ไม่มีสิทธิ์ admin';
+    const loggedIn = await LineAuth.init(LIFF_ID);
+    if (!loggedIn) { LineAuth.login(); return; }
+    currentUserId = await LineAuth.userId();
+
+    // วาดหน้าทันทีจากสิทธิ์ที่จำไว้ (server ตรวจสิทธิ์ซ้ำทุกคำสั่งอยู่แล้ว) แล้วยืนยันเบื้องหลัง
+    const cached = LineAuth.cachedAuth(currentUserId);
+    const shown  = isAdminRole(cached);
+    if (shown) enterAdmin(cached);
+
+    let auth;
+    try {
+      auth = await LineAuth.fetchJson(SCRIPT_URL,
+        { source: 'admin', action: 'checkAuth', userId: currentUserId }, { retries: 2, timeout: 30000 });
+    } catch (err) {
+      if (shown) return;                      // มีสิทธิ์เดิมใช้งานต่อได้ — คำสั่งถัดไปจะแจ้งเองถ้าเซิร์ฟเวอร์ไม่ตอบ
+      throw err;
+    }
+    if (!auth.success || !isAdminRole(auth)) {
+      LineAuth.saveAuth(currentUserId, null);
+      showAuthError('ไม่มีสิทธิ์เข้าถึง',
+        auth.success ? 'บัญชีนี้ไม่ใช่ Admin' : (auth.error || 'ไม่มีสิทธิ์ admin'), false);
       return;
     }
-    if (auth.role !== 'admin' && auth.role !== 'superadmin') {
-      document.getElementById('authLoading').style.display = 'none';
-      document.getElementById('authError').style.display   = 'flex';
-      document.getElementById('authErrorMsg').textContent  = 'บัญชีนี้ไม่ใช่ Admin';
-      return;
-    }
-    currentAuth = auth;
-    document.getElementById('authLoading').style.display = 'none';
-    document.getElementById('adminName').textContent = auth.name + ' · ' + auth.ward;
-    // โหลด tab ตาม URL param หรือ default (setTimeout ให้ DOM render ก่อน)
-    const urlTab = new URLSearchParams(window.location.search).get('view') || 'approve';
-    setTimeout(function(){ switchTab(urlTab); }, 300);
+    LineAuth.saveAuth(currentUserId, { role: auth.role, ward: auth.ward, name: auth.name });
+    if (!shown) enterAdmin(auth); else currentAuth = auth;
   } catch (err) {
-    document.getElementById('authLoading').style.display = 'none';
-    document.getElementById('authError').style.display   = 'flex';
-    document.getElementById('authErrorMsg').textContent  = 'เกิดข้อผิดพลาด: ' + err.message;
+    showAuthError('เชื่อมต่อไม่สำเร็จ', LineAuth.friendly(err), true);
   }
 });
 
