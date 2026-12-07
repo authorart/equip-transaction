@@ -489,6 +489,8 @@ function checkTokenError(r) {
     try { if (!liff.isInClient()) { liff.logout(); LineAuth.login(); } } catch (x) {}
     throw new Error('เซสชันหมดอายุ กรุณาปิดหน้านี้แล้วเปิดใหม่อีกครั้ง');
   }
+  if (e === 'TOKEN_MISSING')
+    throw new Error('ไม่พบ ID token จาก LINE — ปิดหน้านี้แล้วเปิดใหม่จากแอป LINE (หากยังเป็นอยู่ ให้ผู้ดูแลระบบเปิด scope "openid" ของ LIFF ใน LINE Developers Console)');
   if (e === 'VERIFY_UNAVAILABLE') throw new Error('ตรวจสอบตัวตนไม่สำเร็จชั่วคราว กรุณาลองใหม่');
   return r;
 }
