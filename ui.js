@@ -496,7 +496,14 @@ function idToken() {
   try { return (window.liff && liff.getIDToken && liff.getIDToken()) || ''; } catch (e) { return ''; }
 }
 // ใส่ idToken ลงใน payload ทุกคำขอที่ต้องยืนยันตัวตน
-function sign(payload) { payload = payload || {}; var t = idToken(); if (t) payload.idToken = t; return payload; }
+function sign(payload) {
+  payload = payload || {};
+  var t = idToken();
+  if (t) { payload.idToken = t; return payload; }
+  // ไม่มี ID token (LIFF ไม่ได้ scope openid) → ส่ง access token ให้ server ตรวจกับ LINE แทน
+  try { var a = window.liff && liff.getAccessToken && liff.getAccessToken(); if (a) payload.accessToken = a; } catch (e) {}
+  return payload;
+}
 
 // server ตอบว่า token หมดอายุ/ใช้ไม่ได้ → นอก LINE login ใหม่เอง, ใน LINE ให้เปิดหน้าใหม่ (LINE ออก token ใหม่ให้ตอนเปิด)
 function checkTokenError(r) {
